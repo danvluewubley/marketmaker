@@ -80,7 +80,8 @@ def run_simulation(
             "cash": ledger.cash,
             "equity": equity,
             "total_fees": ledger.total_fees,
-            "drawdown": drawdown
+            "drawdown": drawdown,
+            "max_drawdown": max_drawdown,
         })
 
     pre_liquidation_inventory = ledger.inventory
@@ -96,19 +97,35 @@ def run_simulation(
 
     max_drawdown = max(max_drawdown, peak_equity - ledger.calculate_equity())
 
+    history.append({
+                "time": 1801,
+                "mid_price": old_price,
+                "bid": bid,
+                "ask": ask,
+                "bid_filled": bid_filled,
+                "ask_filled": ask_filled,
+                "new_mid_price": price,
+                "inventory": ledger.inventory,
+                "cash": ledger.cash,
+                "equity": equity,
+                "total_fees": ledger.total_fees,
+                "drawdown": drawdown,
+                "max_drawdown": max_drawdown,
+            })
+
     # Display performance
-    display_performance(
-        ledger,
-        market,
-        policy,
-        bid_fills,
-        ask_fills,
-        max_inventory,
-        min_inventory,
-        pre_liquidation_inventory,
-        pre_liquidation_equity,
-        max_drawdown
-    )
+    # display_performance(
+    #     ledger,
+    #     market,
+    #     policy,
+    #     bid_fills,
+    #     ask_fills,
+    #     max_inventory,
+    #     min_inventory,
+    #     pre_liquidation_inventory,
+    #     pre_liquidation_equity,
+    #     max_drawdown
+    # )
 
     return history
 
