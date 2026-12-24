@@ -8,6 +8,7 @@ from itertools import combinations
 from pathlib import Path
 import time
 
+
 def run_one(seed, half_spread, fee):
     history = run_simulation(seed=seed, half_spread=half_spread, fee=fee)
 
@@ -130,8 +131,6 @@ def summarize(records, confidence_level=0.95):
 
     return summary
 
-
-from scipy.stats import t
 
 def paired_comparison(records, strategy_a, strategy_b, fee, confidence_level=0.95):
 
