@@ -32,11 +32,11 @@ Each session starts at a $100 midpoint and runs for 1,800 one-second steps. At e
 The fixed policy centers both quotes on the midpoint. The inventory-aware policy shifts both quotes by the same amount, preserving the spread whenever both sides are active.
 
 $$
-r_t = M_t - \operatorname{round}(\alpha q_t), \qquad
+r_t = M_t - d_t, \qquad
 b_t = r_t - h, \qquad a_t = r_t + h
 $$
 
-Here $M_t$ is the midpoint, $q_t$ is signed inventory, $h$ is the half-spread, and $\alpha$ is the adjustment in mills per share. With a 15-mill half-spread and a skew of 1, the policy quotes as follows.
+Here $M_t$ is the midpoint, $q_t$ is signed inventory, $h$ is the half-spread, and $d_t$ is the inventory adjustment in mills. The policy computes it with Python’s `round(skew_coefficient * inventory)`. With a 15-mill half-spread and a skew of 1, the policy quotes as follows.
 
 | Inventory | Bid | Ask | Effect |
 |---:|---:|---:|---|
