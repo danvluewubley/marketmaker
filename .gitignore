@@ -1,4 +1,21 @@
+# Python
 __pycache__/
 *.pyc
+*.pyo
+
+# Virtual environments
 .venv/
+venv/
+
+# Generated simulation data
 results/*.csv
+
+# Environment variables
+.env
+
+# IDE settings
+.vscode/
+
+# Operating system files
+.DS_Store
+Thumbs.db
