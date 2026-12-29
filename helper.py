@@ -12,22 +12,18 @@ def display_performance(
     min_inventory,
     pre_liquidation_inventory,
     pre_liquidation_equity,
-    max_drawdown
+    max_drawdown,
+    total_spread_capture,
+    total_inventory_pnl
 ):
 
     total_fills = bid_fills + ask_fills
     final_pnl = ledger.calculate_equity()
 
-    spread_capture = total_fills * policy.half_spread
-
     liquidation_cost = abs(pre_liquidation_inventory) * 10
 
-    inventory_pnl = (
-        final_pnl
-        - spread_capture
-        + ledger.total_fees
-        + liquidation_cost
-    )
+    spread_capture = total_spread_capture
+    inventory_pnl = total_inventory_pnl
 
     fills_per_minute = total_fills / (market.duration / 60)
 

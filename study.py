@@ -7,10 +7,24 @@ import math
 from itertools import combinations
 from pathlib import Path
 import time
+import sys
+import shutil
+from optimization import theoretical_spread_search, plot_profitability_curve
+import matplotlib.pyplot as plt
 
 
-def run_one(seed, half_spread, fee):
-    history = run_simulation(seed=seed, half_spread=half_spread, fee=fee)
+def run_one(
+    seed,
+    half_spread,
+    fee,
+    execution_model="fixed",
+    A=0.40,
+    k=70,
+    policy_model="fixed",
+    skew_coefficient=0,
+    inventory_limit=10
+):
+    history = run_simulation(seed=seed, half_spread=half_spread, inventory_limit=inventory_limit,fee=fee, execution_model=execution_model, A=A, k=k, policy_model=policy_model, skew_coefficient=skew_coefficient)
 
     inv_history = []
     pre_liquidation_total_fills=0
@@ -25,9 +39,27 @@ def run_one(seed, half_spread, fee):
         
     net_pnl = history[-1]["cash"]
     transaction_cost = history[-1]["total_fees"]
-    spread_capture = pre_liquidation_total_fills * half_spread
+    spread_capture = history[-1]["total_spread_capture"]
+    inventory_pnl = history[-1]["total_inventory_pnl"]
     pre_liquidation_inventory = history[-2]["inventory"]
     liquidation_cost = abs(pre_liquidation_inventory) * 10
+    rms_inventory = np.sqrt(np.mean(np.square(inv_history)))
+    time_at_limit = np.mean(np.array(inv_history) == inventory_limit)
+    avg_capture_per_fill = (
+        spread_capture / pre_liquidation_total_fills
+        if pre_liquidation_total_fills > 0
+        else 0
+    )
+
+    reconstructed_pnl = (
+        spread_capture
+        + inventory_pnl
+        - transaction_cost
+        - liquidation_cost
+    )
+
+    if not np.isclose(net_pnl, reconstructed_pnl, rtol=0, atol=1e-8):
+        raise ValueError(f"P&L reconciliation failed for seed {seed}")
     
     return {"seed": seed,
             "half_spread": half_spread,
@@ -39,19 +71,103 @@ def run_one(seed, half_spread, fee):
             "max_inventory": max(inv_history),
             "spread_capture": spread_capture,
             "liquidation_cost": liquidation_cost,
-            "inventory_pnl": net_pnl - spread_capture + transaction_cost + liquidation_cost,
-            "total_fees": history[-1]["total_fees"]}
+            "inventory_pnl": inventory_pnl,
+            "total_fees": history[-1]["total_fees"],
+            "execution_model": execution_model,
+            "A": A,
+            "k": k,
+            "policy_model": policy_model,
+            "skew_coefficient": skew_coefficient,
+            "inventory_limit": inventory_limit,
+            "rms_inventory": rms_inventory,
+            "time_at_limit": time_at_limit,
+            "avg_capture_per_fill": avg_capture_per_fill,
+            "pre_liquidation_inventory": pre_liquidation_inventory,
+            }
 
-def run_grid(seeds, half_spreads, fees):
-    
+def _clock(seconds):
+    minutes, seconds = divmod(int(seconds), 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:d}:{minutes:02d}:{seconds:02d}" if hours else f"{minutes:02d}:{seconds:02d}"
+
+
+def run_grid(
+    seeds,
+    half_spreads,
+    fees,
+    execution_model="fixed",
+    A=0.40,
+    k=70,
+    show_progress=True,
+    policy_model="fixed",
+    skew_coefficients=(0,),
+    inventory_limit=10
+):
+    seeds, half_spreads, fees, skew_coefficients = list(seeds), list(half_spreads), list(fees), list(skew_coefficients)
+    total = len(seeds) * len(half_spreads) * len(fees) * len(skew_coefficients)
     results = []
+    if not total:
+        return results
 
-    for seed in seeds:
-        for half_spread in half_spreads:
-            for fee in fees:
-                results.append(run_one(seed, half_spread, fee))
-
+    interactive = sys.stdout.isatty()
+    interval = 0.25 if interactive else 5.0
+    if show_progress:
+        print(
+            f"Starting {execution_model} grid | "
+            f"{len(seeds):,} seeds x "
+            f"{len(half_spreads)} spreads x "
+            f"{len(fees)} fees x "
+            f"{len(skew_coefficients)} skews = "
+            f"{total:,} runs",
+            flush=True
+        )
+    start = time.perf_counter()
+    next_update = start + interval
+    try:
+        for seed in seeds:
+            for half_spread in half_spreads:
+                for fee in fees:
+                    for skew in skew_coefficients:
+                        results.append(
+                            run_one(
+                                seed=seed,
+                                half_spread=half_spread,
+                                fee=fee,
+                                execution_model=execution_model,
+                                A=A,
+                                k=k,
+                                policy_model=policy_model,
+                                skew_coefficient=skew,
+                                inventory_limit=inventory_limit
+                            )
+                        )
+                        if not show_progress:
+                            continue
+                        done = len(results)
+                        now = time.perf_counter()
+                        if done != total and now < next_update:
+                            continue
+                        next_update = now + interval
+                        elapsed = max(now - start, 1e-9)
+                        rate = done / elapsed
+                        eta = (total - done) / rate
+                        filled = 16 * done // total
+                        bar = "#" * filled + "-" * (16 - filled)
+                        line = (f"{done / total:6.1%} {done:,}/{total:,} | "
+                                f"elapsed {_clock(elapsed)} | ETA {_clock(eta)} | "
+                                f"{rate:.1f}/s")
+                        width = shutil.get_terminal_size().columns - 1 if interactive else 120
+                        if width >= len(line) + 19:
+                            line = f"[{bar}] {line}"
+                        if interactive:
+                            print("\r" + line[:width].ljust(width), end="", flush=True)
+                        else:
+                            print(line, flush=True)
+    finally:
+        if show_progress and interactive:
+            print(flush=True)
     return results
+
 
 def summarize(records, confidence_level=0.95):
 
@@ -64,8 +180,18 @@ def summarize(records, confidence_level=0.95):
         raise ValueError("Confidence level must be between 0 and 1.")
 
     df["loss"] = df["net_pnl"] < 0
+    df["abs_final_inventory"] = df["pre_liquidation_inventory"].abs()
 
-    summary = df.groupby(["half_spread", "fee"]).agg(
+    summary = df.groupby([
+            "half_spread",
+            "fee",
+            "execution_model",
+            "A",
+            "k",
+            "policy_model",
+            "skew_coefficient",
+            "inventory_limit"
+        ]).agg(
 
         # Sample size
         sample_size=("net_pnl", "size"),
@@ -85,6 +211,10 @@ def summarize(records, confidence_level=0.95):
         avg_fills=("total_fills", "mean"),
         avg_inventory=("avg_inventory", "mean"),
         avg_max_inventory=("max_inventory", "mean"),
+        avg_rms_inventory=("rms_inventory", "mean"),
+        avg_time_at_limit=("time_at_limit", "mean"),
+        avg_capture_per_fill=("avg_capture_per_fill", "mean"),
+        avg_abs_final_inventory=("abs_final_inventory", "mean"),
 
         # P&L attribution
         avg_spread_capture=("spread_capture", "mean"),
@@ -741,6 +871,107 @@ def run_experiment(
         "validation": validation
     }
 
+def monte_carlo_spread_search(
+        seeds,
+        half_spreads,
+        fee=1,
+        A=0.40,
+        k=70,
+        show_progress=True
+):
+
+    records = run_grid(
+        seeds,
+        half_spreads,
+        [fee],
+        execution_model="exponential",
+        A=A,
+        k=k,
+        show_progress=show_progress
+    )
+    if show_progress:
+        print("Calculating strategy statistics...", flush=True)
+    records = pd.DataFrame(records)
+
+    summary = summarize(records)
+    summary = summary.sort_values(
+        "mean_pnl", ascending=False
+    ).reset_index(drop=True)
+
+    return records, summary
+
+def compare_theoretical_simulated(theoretical_df, simulated_df):
+    
+    combined = pd.merge(
+        theoretical_df,
+        simulated_df,
+        on="half_spread",
+        how="inner",
+        validate="one_to_one"
+    )
+
+    combined["profitability_gap"] = combined["expected_pnl"] - combined["mean_pnl"]
+    combined["fill_gap"] = combined["expected_fill"] - combined["avg_fills"]
+    combined["execution_efficiency"] = combined["avg_fills"] / combined["expected_fill"]
+
+    combined = combined.sort_values("half_spread").reset_index(drop=True)
+
+    return combined
+
+
+# if __name__ == "__main__":
+
+#     theoretical_df = theoretical_spread_search(
+#         half_spreads=range(1, 51),
+#         fee=1
+#     )
+
+#     simulated_df = pd.read_csv(
+#         "results/spread_search_summary.csv"
+#     )
+
+#     comparison_df = compare_theoretical_simulated(
+#         theoretical_df,
+#         simulated_df
+#     )
+
+#     fig, ax = plt.subplots(
+#         figsize=(12, 6),
+#         layout="constrained"
+#     )
+
+#     plot_profitability_curve(
+#         ax, comparison_df, fee=1, k=70
+#     )
+
+#     fig.savefig(
+#         "results/profitability_curve.png",
+#         dpi=300,
+#         bbox_inches="tight"
+#     )
+
+#     plt.show()
+
 if __name__ == "__main__":
 
-    experiment = run_experiment()
+    summary = pd.read_csv(
+        "results/skew_search_summary.csv"
+    )
+
+    columns = [
+        "skew_coefficient",
+        "mean_pnl",
+        "std_pnl",
+        "risk_adjusted",
+        "avg_drawdown",
+        "avg_inventory",
+        "avg_rms_inventory",
+        "avg_time_at_limit",
+        "avg_capture_per_fill",
+        "avg_fills",
+        "avg_spread_capture",
+        "avg_inventory_pnl",
+        "avg_liquidation_cost"
+    ]
+
+    print(summary[columns].round(4).T.to_string())
